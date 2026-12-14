@@ -44,8 +44,13 @@ The CLI is configured with environment variables. Flags override them.
 
 | Variable | Flag | Default | Purpose |
 |---|---|---|---|
+| `CERYX_TEMPLATES_DIR` | `--templates-dir` | `/etc/ceryx/templates` | Config templates. |
+| `CERYX_CONFIG_ROOT` | `--config-root` | `/etc` | Where rendered config is written. |
+| `CERYX_NGINX_BIN` | `--nginx` | `nginx` | nginx binary, looked up on `PATH`. |
 | `CERYX_API_URL` | `--api-url` | `http://localhost:8080` | Ceryx API URL. |
 | `CERYX_OUTPUT` | `-o`, `--output` | `text` | Output format: `text` or `json`. |
+
+`ceryx config get` shows every Ceryx setting with its effective value.
 
 ## Output
 
@@ -64,6 +69,49 @@ Data goes to stdout; errors and progress messages go to stderr. Errors are `erro
 | `4` | Wrong state (API 409, server already running, database newer than the CLI, Redis backend for `db`) |
 | `5` | Can't connect to the API or open the database |
 | `6` | Input rejected (API 400 or 422, `nginx -t` failure, failed integrity check) |
+
+## Config
+
+### Show settings
+
+`ceryx config get` prints every `CERYX_*` setting the ceryx image reads, with its effective value: from the environment, otherwise the image's default. The output can be sourced by a shell:
+
+```console
+$ ceryx config get sqlite_path storage_backend log_level
+CERYX_SQLITE_PATH=/var/lib/ceryx/db.sqlite
+CERYX_STORAGE_BACKEND=sqlite
+CERYX_LOG_LEVEL=info
+```
+
+- Names are case-insensitive and the `CERYX_` prefix is optional. An unknown name exits `2` and suggests the closest match.
+- `-v` adds where each value came from: `env`, `default`, or `derived`. `CERYX_LOG_LEVEL` is always derived from `CERYX_DEBUG`, as the image's entrypoint does.
+- Secrets (`CERYX_REDIS_PASSWORD`) print as `********` unless you pass `--show-secrets`.
+- Any `CERYX_*` variable that isn't a known setting prints `warning: unknown setting CERYX_...` on stderr, to catch typos. The deprecated `CERYX_SSL_DEFAULT_CERTIFICATE` and `CERYX_SSL_DEFAULT_KEY` are shown only when set.
+
+```console
+$ ceryx config get sqlite_path -o json
+{
+  "CERYX_SQLITE_PATH": {
+    "value": "/var/lib/ceryx/db.sqlite",
+    "source": "default"
+  }
+}
+```
+
+### Render the nginx config
+
+`ceryx config render` replaces the image entrypoint's dockerize step. It renders every file under `CERYX_TEMPLATES_DIR` (default `/etc/ceryx/templates`) to the same relative path under `CERYX_CONFIG_ROOT` (default `/etc`), then checks the result with `nginx -t`. If the check fails, every file is put back as it was and the command exits `6`.
+
+```console
+$ ceryx config render --dry-run     # print a diff, write nothing
+$ ceryx config render
+rendered /etc/nginx/conf.d/api.conf
+rendered /etc/nginx/nginx.conf
+```
+
+- Templates use Go's `text/template` with `.Env` and the dockerize functions `default` and `lower`.
+- `--no-test` skips the `nginx -t` check, which is also skipped with a warning when nginx isn't found.
+- `CERYX_DOCKERIZE_EXTRA_ARGS` is not supported and is ignored, with a warning.
 
 ## Routes
 
