@@ -13,7 +13,7 @@ import (
 
 var errNothingToChange = errors.New("nothing to change; pass at least one flag")
 
-func certificatesCmd(call caller) *cobra.Command {
+func certificatesCmd(c *cli) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "certificates",
 		Aliases: []string{"certs", "cert"},
@@ -36,7 +36,7 @@ func certificatesCmd(call caller) *cobra.Command {
 				return err
 			}
 			body["domain"] = a[0]
-			return call("POST", "/api/certificates", body)
+			return c.show("POST", "/api/certificates", body, nil)
 		},
 	}
 	certFlags(set.Flags())
@@ -57,14 +57,15 @@ func certificatesCmd(call caller) *cobra.Command {
 			if len(body) == 0 {
 				return usageError{errNothingToChange}
 			}
-			return call("PUT", resource("certificates", a[0]), body)
+			return c.show("PUT", resource("certificates", a[0]), body, nil)
 		},
 	}
 	certFlags(patch.Flags())
 
-	get := getCmd(call, "certificates", "domain")
+	get := getCmd(c, "certificates", "domain")
 	get.Short = "Show the certificate served for a domain (exact, wildcard or route files)"
-	cmd.AddCommand(listCmd(call, "/api/certificates"), get, set, patch, deleteCmd(call, "certificates", "domain"))
+	c.apiFlag(cmd)
+	cmd.AddCommand(listCmd(c, "/api/certificates", certColumns), get, set, patch, deleteCmd(c, "certificates", "domain"))
 	return cmd
 }
 
