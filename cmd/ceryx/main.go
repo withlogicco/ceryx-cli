@@ -11,6 +11,7 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 var version = "dev"
@@ -38,17 +39,22 @@ func (e exitErr) Unwrap() error { return e.err }
 
 // cli holds what every command shares: streams and global options.
 type cli struct {
+	stdin          io.Reader
 	stdout, stderr io.Writer
 	output         string
 	apiURL         string
 
 	templatesDir, configRoot, nginx string
+	db, pidFile                     string
 }
+
+// stdinIsTerminal reports whether the user can answer a confirmation prompt.
+var stdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	c := &cli{stdout: stdout, stderr: stderr}
+	c := &cli{stdin: os.Stdin, stdout: stdout, stderr: stderr}
 	root := newRoot(c)
 	root.SetArgs(args)
 	root.SetOut(stdout)
@@ -133,7 +139,7 @@ Exit codes:
 	root.PersistentFlags().StringVarP(&c.output, "output", "o", c.output, "output format: text or json (env CERYX_OUTPUT)")
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(configCmd(c), routesCmd(c), certificatesCmd(c))
+	root.AddCommand(configCmd(c), dbCmd(c), routesCmd(c), certificatesCmd(c))
 	return root
 }
 
