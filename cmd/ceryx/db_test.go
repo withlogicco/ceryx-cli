@@ -13,6 +13,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	spawnHelper()
 	stdinIsTerminal = func() bool { return false } // tests never prompt
 	os.Exit(m.Run())
 }
