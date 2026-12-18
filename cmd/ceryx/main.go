@@ -1,12 +1,13 @@
-// Command ceryx manages routes and certificates of a Ceryx gateway through its API.
+// Command ceryx runs and manages a Ceryx gateway: its server, config, database,
+// routes and certificates.
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -16,17 +17,37 @@ var version = "dev"
 
 // Exit codes are part of the CLI contract; agents branch on them.
 const (
-	exitError    = 1
-	exitUsage    = 2
-	exitNotFound = 3
+	exitError       = 1 // unexpected error
+	exitUsage       = 2 // bad flags or arguments
+	exitNotFound    = 3 // not found or not running
+	exitConflict    = 4 // wrong state
+	exitUnavailable = 5 // can't connect to the API or open the database
+	exitInvalid     = 6 // input rejected
 )
 
 type usageError struct{ error }
 
+// exitErr carries the exit code for an error that has no other type to map from.
+type exitErr struct {
+	code int
+	err  error
+}
+
+func (e exitErr) Error() string { return e.err.Error() }
+func (e exitErr) Unwrap() error { return e.err }
+
+// cli holds what every command shares: streams and global options.
+type cli struct {
+	stdout, stderr io.Writer
+	output         string
+	apiURL         string
+}
+
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	root := newRoot(stdout)
+	c := &cli{stdout: stdout, stderr: stderr}
+	root := newRoot(c)
 	root.SetArgs(args)
 	root.SetOut(stdout)
 	root.SetErr(stderr)
@@ -34,78 +55,94 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err == nil {
 		return 0
 	}
-	fmt.Fprintln(stderr, "error:", err)
-	var ae *apiError
+	code := exitCode(err)
+	if validOutput(c.output) != nil {
+		c.output = outputText
+	}
+	c.printError(err, code)
+	return code
+}
+
+// exitCode maps an error to the exit code table in the root command's help.
+func exitCode(err error) int {
+	var ee exitErr
 	var ue usageError
+	var ae *apiError
+	var urlErr *url.Error
+	var ne net.Error
 	switch {
-	case errors.As(err, &ae) && ae.Status == 404:
-		return exitNotFound
+	case errors.As(err, &ee):
+		return ee.code
 	case errors.As(err, &ue):
 		return exitUsage
+	case errors.As(err, &ae):
+		switch ae.Status {
+		case 404:
+			return exitNotFound
+		case 409:
+			return exitConflict
+		case 400, 422:
+			return exitInvalid
+		}
+	case errors.As(err, &urlErr), errors.As(err, &ne):
+		return exitUnavailable
 	}
 	return exitError
 }
 
-func newRoot(stdout io.Writer) *cobra.Command {
-	apiURL := os.Getenv("CERYX_API_URL")
-	if apiURL == "" {
-		apiURL = defaultAPIURL
+func envOr(name, def string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
 	}
-	var c *client
+	return def
+}
+
+func newRoot(c *cli) *cobra.Command {
+	c.output = envOr("CERYX_OUTPUT", outputText)
 	root := &cobra.Command{
 		Use:   "ceryx",
-		Short: "Manage Ceryx routes and certificates",
-		Long: `Manage Ceryx routes and certificates through the Ceryx API.
+		Short: "Run and manage Ceryx: server, config, database, routes and certificates",
+		Long: `Run and manage a Ceryx gateway: its server, config, database, routes and certificates.
 
-Output is the API's JSON on stdout; errors go to stderr.
-Exit codes: 0 ok, 1 error, 2 usage, 3 not found.`,
+Data goes to stdout; errors and progress messages go to stderr. Use -o json for
+machine-readable output; errors are then {"error":"...","code":N} on stderr.
+
+Exit codes:
+  0  success
+  1  unexpected error
+  2  usage error (bad flags or arguments, missing --yes without a terminal, unknown setting)
+  3  not found or not running (API 404, missing database or backup file, server not running)
+  4  wrong state (API 409, server already running, database newer than this CLI, redis backend for db)
+  5  can't connect to the API or open the database
+  6  input rejected (API 400 or 422, nginx -t failure, failed integrity check)`,
 		Example: `  ceryx routes set app.example.com app:8000 --enforce-https
   ceryx routes patch app.example.com --mode redirect --target https://example.com
   ceryx certs set example.com --cert cert.pem --key key.pem
-  CERYX_API_URL=ceryx:8080 ceryx routes list`,
+  CERYX_API_URL=ceryx:8080 ceryx routes list -o json`,
 		Version:       version,
 		Args:          cobra.ArbitraryArgs, // let group report unknown commands as usage errors
 		RunE:          group,
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		PersistentPreRun: func(*cobra.Command, []string) {
-			c = newClient(apiURL)
+		PersistentPreRunE: func(*cobra.Command, []string) error {
+			return validOutput(c.output)
 		},
 	}
-	root.PersistentFlags().StringVar(&apiURL, "api-url", apiURL, "Ceryx API URL (env CERYX_API_URL)")
+	root.PersistentFlags().StringVarP(&c.output, "output", "o", c.output, "output format: text or json (env CERYX_OUTPUT)")
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.CompletionOptions.DisableDefaultCmd = true
-
-	call := func(method, path string, body any) error {
-		data, err := c.do(method, path, body)
-		if err != nil {
-			return err
-		}
-		return printJSON(stdout, data)
-	}
-	root.AddCommand(routesCmd(call), certificatesCmd(call))
+	root.AddCommand(routesCmd(c), certificatesCmd(c))
 	return root
 }
 
-type caller func(method, path string, body any) error
+// apiFlag adds --api-url to an API command group.
+func (c *cli) apiFlag(cmd *cobra.Command) {
+	c.apiURL = envOr("CERYX_API_URL", defaultAPIURL)
+	cmd.PersistentFlags().StringVar(&c.apiURL, "api-url", c.apiURL, "Ceryx API URL (env CERYX_API_URL)")
+}
 
-// printJSON re-encodes the API response: the server emits keys in random order and
-// escapes slashes, so decoding and encoding gives sorted keys and readable URLs.
-func printJSON(w io.Writer, data []byte) error {
-	if data = bytes.TrimSpace(data); len(data) == 0 {
-		return nil
-	}
-	var v any
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	if err := dec.Decode(&v); err != nil {
-		_, err = fmt.Fprintf(w, "%s\n", data)
-		return err
-	}
-	enc := json.NewEncoder(w)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	return enc.Encode(v)
+func (c *cli) api(method, path string, body any) ([]byte, error) {
+	return newClient(c.apiURL).do(method, path, body)
 }
 
 // group runs command groups. Without it cobra prints help and exits 0 on unknown
@@ -126,23 +163,42 @@ func nargs(n int) cobra.PositionalArgs {
 	}
 }
 
-func listCmd(call caller, path string) *cobra.Command {
+// show calls the API and prints the response; cols lay out lists in text mode.
+func (c *cli) show(method, path string, body any, cols []column) error {
+	data, err := c.api(method, path, body)
+	if err != nil {
+		return err
+	}
+	return c.printAPI(data, cols)
+}
+
+func listCmd(c *cli, path string, cols []column) *cobra.Command {
 	return &cobra.Command{
 		Use: "list", Aliases: []string{"ls"}, Short: "List all", Args: nargs(0),
-		RunE: func(*cobra.Command, []string) error { return call("GET", path, nil) },
+		RunE: func(*cobra.Command, []string) error { return c.show("GET", path, nil, cols) },
 	}
 }
 
-func getCmd(call caller, kind, arg string) *cobra.Command {
+func getCmd(c *cli, kind, arg string) *cobra.Command {
 	return &cobra.Command{
 		Use: "get <" + arg + ">", Short: "Show one", Args: nargs(1),
-		RunE: func(_ *cobra.Command, a []string) error { return call("GET", resource(kind, a[0]), nil) },
+		RunE: func(_ *cobra.Command, a []string) error { return c.show("GET", resource(kind, a[0]), nil, nil) },
 	}
 }
 
-func deleteCmd(call caller, kind, arg string) *cobra.Command {
+func deleteCmd(c *cli, kind, arg string) *cobra.Command {
 	return &cobra.Command{
 		Use: "delete <" + arg + ">", Aliases: []string{"rm"}, Short: "Delete (succeeds if missing)", Args: nargs(1),
-		RunE: func(_ *cobra.Command, a []string) error { return call("DELETE", resource(kind, a[0]), nil) },
+		RunE: func(_ *cobra.Command, a []string) error {
+			data, err := c.api("DELETE", resource(kind, a[0]), nil)
+			if err != nil {
+				return err
+			}
+			if c.jsonOutput() {
+				return c.printAPI(data, nil)
+			}
+			_, err = fmt.Fprintln(c.stdout, "deleted", a[0])
+			return err
+		},
 	}
 }

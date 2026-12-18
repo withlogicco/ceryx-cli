@@ -5,7 +5,7 @@ import (
 	"github.com/spf13/pflag"
 )
 
-func routesCmd(call caller) *cobra.Command {
+func routesCmd(c *cli) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "routes",
 		Aliases: []string{"route"},
@@ -23,7 +23,7 @@ func routesCmd(call caller) *cobra.Command {
 			if s := routeSettings(cmd.Flags()); len(s) > 0 {
 				body["settings"] = s
 			}
-			return call("POST", "/api/routes", body)
+			return c.show("POST", "/api/routes", body, nil)
 		},
 	}
 	routeSettingsFlags(set.Flags())
@@ -45,13 +45,14 @@ func routesCmd(call caller) *cobra.Command {
 			if len(body) == 0 {
 				return usageError{errNothingToChange}
 			}
-			return call("PUT", resource("routes", a[0]), body)
+			return c.show("PUT", resource("routes", a[0]), body, nil)
 		},
 	}
 	patch.Flags().String("target", "", "upstream to proxy or redirect to")
 	routeSettingsFlags(patch.Flags())
 
-	cmd.AddCommand(listCmd(call, "/api/routes"), getCmd(call, "routes", "host"), set, patch, deleteCmd(call, "routes", "host"))
+	c.apiFlag(cmd)
+	cmd.AddCommand(listCmd(c, "/api/routes", routeColumns), getCmd(c, "routes", "host"), set, patch, deleteCmd(c, "routes", "host"))
 	return cmd
 }
 
