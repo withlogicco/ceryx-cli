@@ -37,6 +37,12 @@ type exitErr struct {
 func (e exitErr) Error() string { return e.err.Error() }
 func (e exitErr) Unwrap() error { return e.err }
 
+// quietErr sets the exit code without printing an error, for commands whose output
+// already explains it.
+type quietErr struct{ error }
+
+func (e quietErr) Unwrap() error { return e.error }
+
 // cli holds what every command shares: streams and global options.
 type cli struct {
 	stdin          io.Reader
@@ -67,7 +73,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if validOutput(c.output) != nil {
 		c.output = outputText
 	}
-	c.printError(err, code)
+	if !errors.As(err, new(quietErr)) {
+		c.printError(err, code)
+	}
 	return code
 }
 
@@ -139,7 +147,7 @@ Exit codes:
 	root.PersistentFlags().StringVarP(&c.output, "output", "o", c.output, "output format: text or json (env CERYX_OUTPUT)")
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(configCmd(c), dbCmd(c), routesCmd(c), certificatesCmd(c))
+	root.AddCommand(serverCmd(c), configCmd(c), dbCmd(c), routesCmd(c), certificatesCmd(c))
 	return root
 }
 
