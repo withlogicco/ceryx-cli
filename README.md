@@ -44,8 +44,11 @@ The CLI is configured with environment variables. Flags override them.
 
 | Variable | Flag | Default | Purpose |
 |---|---|---|---|
+| `CERYX_STORAGE_BACKEND` |  | `sqlite` | Storage backend: `sqlite` or `redis`. |
+| `CERYX_SQLITE_PATH` | `--db` | `/var/lib/ceryx/db.sqlite` | SQLite database file. |
 | `CERYX_TEMPLATES_DIR` | `--templates-dir` | `/etc/ceryx/templates` | Config templates. |
 | `CERYX_CONFIG_ROOT` | `--config-root` | `/etc` | Where rendered config is written. |
+| `CERYX_PID_FILE` | `--pid-file` | `/run/nginx.pid` | nginx PID file. |
 | `CERYX_NGINX_BIN` | `--nginx` | `nginx` | nginx binary, looked up on `PATH`. |
 | `CERYX_API_URL` | `--api-url` | `http://localhost:8080` | Ceryx API URL. |
 | `CERYX_OUTPUT` | `-o`, `--output` | `text` | Output format: `text` or `json`. |
@@ -112,6 +115,65 @@ rendered /etc/nginx/nginx.conf
 - Templates use Go's `text/template` with `.Env` and the dockerize functions `default` and `lower`.
 - `--no-test` skips the `nginx -t` check, which is also skipped with a warning when nginx isn't found.
 - `CERYX_DOCKERIZE_EXTRA_ARGS` is not supported and is ignored, with a warning.
+
+## Database
+
+The `db` commands work on the SQLite database at `CERYX_SQLITE_PATH` (default `/var/lib/ceryx/db.sqlite`, or `--db`). They support the `sqlite` storage backend only: with `CERYX_STORAGE_BACKEND=redis` they exit `4`.
+
+Run them as root in the container, like the server. Files the CLI creates get the owner of their directory, so nginx workers (`www-data`) can still write to them.
+
+### Migrate
+
+```console
+$ ceryx db migrate
+applied 0001_initial
+$ ceryx db migrate
+no migrations to apply
+$ ceryx db migrate --list
+[X] 0001_initial
+```
+
+- `migrate` creates the database if it is missing and applies pending migrations. The schema version is kept in `PRAGMA user_version`.
+- A database created by an earlier ceryx is marked as `0001_initial` without running it.
+- A database newer than the CLI exits `4`.
+- `--to N` migrates up or down to version `N`. Going down asks for confirmation in a terminal and needs `--yes` otherwise.
+- `--to 0` removes the schema, but nginx still creates the table when it starts, so a restart brings it back until ceryx stops doing that.
+
+### Back up
+
+```console
+$ ceryx db backup
+/var/lib/ceryx/backups/db-20261212T170418Z.sqlite
+$ ceryx db backup /backups/ceryx.sqlite
+$ ceryx db backup - | gzip > ceryx.sqlite.gz
+```
+
+- Backups use `VACUUM INTO`, which is safe while the server is running.
+- Without a path, the backup goes to `<db dir>/backups/` with a UTC timestamp, and `-` writes it to stdout.
+- An existing file is not overwritten (exit `4`) unless you pass `--force`.
+
+### Restore
+
+```console
+$ ceryx db restore /backups/ceryx.sqlite
+backed up current database to /var/lib/ceryx/backups/db-20261212T170502Z.sqlite
+restored /var/lib/ceryx/db.sqlite from /backups/ceryx.sqlite
+```
+
+- `restore` checks the backup with `PRAGMA integrity_check` and exits `6` if it fails.
+- The current database is always backed up first, and pending migrations are applied after the restore.
+- It refuses to run while the server is running (exit `4`) unless you pass `--force`. nginx keeps reading the replaced database until it reloads, so then run `ceryx server reload`.
+
+### Flush
+
+```console
+$ ceryx db flush --yes
+deleted 12 records
+```
+
+- `flush` deletes every route and certificate and keeps the schema. It asks for confirmation in a terminal and needs `--yes` otherwise.
+- There is no automatic backup, so run `ceryx db backup` first.
+- A running server keeps cached route settings for about 5 seconds; `ceryx server reload` clears them at once.
 
 ## Routes
 

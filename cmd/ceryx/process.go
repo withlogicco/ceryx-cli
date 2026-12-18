@@ -1,0 +1,39 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"strconv"
+	"strings"
+	"syscall"
+)
+
+// pidState is what a PID file says about the server.
+type pidState struct {
+	pid     int
+	running bool
+	stale   bool // the PID file exists but its process is gone
+}
+
+// readPIDFile checks the process named in a PID file with kill(pid, 0). A missing
+// file means not running.
+func readPIDFile(path string) (pidState, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return pidState{}, nil
+	}
+	if err != nil {
+		return pidState{}, err
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		return pidState{stale: true}, nil
+	}
+	return pidState{pid: pid, running: alive(pid), stale: !alive(pid)}, nil
+}
+
+// alive reports whether a process exists; EPERM means it exists but isn't ours.
+func alive(pid int) bool {
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
