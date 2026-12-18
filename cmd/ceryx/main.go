@@ -41,6 +41,8 @@ type cli struct {
 	stdout, stderr io.Writer
 	output         string
 	apiURL         string
+
+	templatesDir, configRoot, nginx string
 }
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -98,7 +100,7 @@ func envOr(name, def string) string {
 }
 
 func newRoot(c *cli) *cobra.Command {
-	c.output = envOr("CERYX_OUTPUT", outputText)
+	c.output = env("CERYX_OUTPUT")
 	root := &cobra.Command{
 		Use:   "ceryx",
 		Short: "Run and manage Ceryx: server, config, database, routes and certificates",
@@ -131,13 +133,13 @@ Exit codes:
 	root.PersistentFlags().StringVarP(&c.output, "output", "o", c.output, "output format: text or json (env CERYX_OUTPUT)")
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(routesCmd(c), certificatesCmd(c))
+	root.AddCommand(configCmd(c), routesCmd(c), certificatesCmd(c))
 	return root
 }
 
 // apiFlag adds --api-url to an API command group.
 func (c *cli) apiFlag(cmd *cobra.Command) {
-	c.apiURL = envOr("CERYX_API_URL", defaultAPIURL)
+	c.apiURL = env("CERYX_API_URL")
 	cmd.PersistentFlags().StringVar(&c.apiURL, "api-url", c.apiURL, "Ceryx API URL (env CERYX_API_URL)")
 }
 
