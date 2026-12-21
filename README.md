@@ -48,6 +48,7 @@ The CLI is configured with environment variables. Flags override them.
 | `CERYX_SQLITE_PATH` | `--db` | `/var/lib/ceryx/db.sqlite` | SQLite database file. |
 | `CERYX_TEMPLATES_DIR` | `--templates-dir` | `/etc/ceryx/templates` | Config templates. |
 | `CERYX_CONFIG_ROOT` | `--config-root` | `/etc` | Where rendered config is written. |
+| `CERYX_AUTO_SSL_DIR` |  | `/var/lib/ceryx/auto-ssl` | Automatic certificate storage. |
 | `CERYX_PID_FILE` | `--pid-file` | `/run/nginx.pid` | nginx PID file. |
 | `CERYX_NGINX_BIN` | `--nginx` | `nginx` | nginx binary, looked up on `PATH`. |
 | `CERYX_API_URL` | `--api-url` | `http://localhost:8080` | Ceryx API URL. |
@@ -72,6 +73,57 @@ Data goes to stdout; errors and progress messages go to stderr. Errors are `erro
 | `4` | Wrong state (API 409, server already running, database newer than the CLI, Redis backend for `db`) |
 | `5` | Can't connect to the API or open the database |
 | `6` | Input rejected (API 400 or 422, `nginx -t` failure, failed integrity check) |
+
+## Server
+
+`ceryx server` starts and stops nginx the way the ceryx image's entrypoint does. Run it as root inside the container.
+
+### Start
+
+```console
+$ ceryx server start --detach
+rendered 4 config files
+applied 0001_initial
+started (pid 57)
+```
+
+`start` runs these steps in order:
+
+1. Exit `4` if the server is already running.
+2. Render the config, as `ceryx config render` (skip with `--no-config-render`).
+3. Migrate the database, as `ceryx db migrate` (skip with `--no-db-migrate`; skipped on the Redis backend).
+4. Create the database and `CERYX_AUTO_SSL_DIR` directories, owned by `www-data`.
+5. Set `CERYX_LOG_LEVEL` from `CERYX_DEBUG`.
+6. Start nginx with `-c <config-root>/nginx/nginx.conf`.
+
+Without `--detach`, the CLI process is replaced by nginx (`daemon off;`), so in a container nginx is PID 1 and gets signals directly. That makes it usable as the image's command:
+
+```sh
+docker run --entrypoint ceryx ghcr.io/withlogicco/ceryx:<tag> server start
+```
+
+The ceryx `nginx.conf` sets the PID file path (`pid /run/nginx.pid;`). `start` exits `2` if `--pid-file` / `CERYX_PID_FILE` doesn't match it.
+
+### Status, stop, kill, reload and restart
+
+```console
+$ ceryx server status
+running (pid 57)
+$ ceryx server reload
+reloaded (pid 57)
+$ ceryx server stop
+stopped (pid 57)
+$ ceryx server status
+not running
+$ echo $?
+3
+```
+
+- **`status`** exits `0` when the server is running and `3` when it isn't. `-o json` prints `{"running":true,"pid":57,"pid_file":"/run/nginx.pid"}`.
+- **`stop`** sends `SIGQUIT` (graceful shutdown) and waits up to `--timeout` (default 30s). It doesn't escalate on its own.
+- **`kill`** sends `SIGTERM` (fast shutdown), or another signal with `--signal KILL`, and waits up to `--timeout` (default 10s).
+- **`reload`** checks the config with `nginx -t` and sends `SIGHUP`. A failed check exits `6` and sends nothing. `--config-render` renders the config first, and rolls it back if the check fails.
+- **`restart`** runs `stop`, then `start --detach` with the same flags. Restarting the server that is PID 1 in a container ends the container.
 
 ## Config
 
@@ -327,5 +379,7 @@ docker buildx build --target test .                           # go vet + go test
 docker buildx build --platform darwin/arm64 --output bin .    # bin/ceryx for an Apple Silicon Mac
 docker buildx build --platform darwin/arm64,linux/amd64 --output dist .  # dist/<os>_<arch>/ceryx
 ```
+
+To try the CLI inside a real ceryx image, run `scripts/try-in-image.sh <tag>`. It builds a linux binary for the Docker host, mounts it as `/usr/local/bin/ceryx` in `ghcr.io/withlogicco/ceryx:<tag>` and opens a shell there. Add `--check` to run a scripted pass instead: `config render --dry-run`, `server start --detach`, `routes set`, `db backup`, `server reload` and `server stop`.
 
 In VS Code these are the `build`, `build: release binaries` and `test` tasks; `bin/` is on the `PATH` of VS Code terminals.
