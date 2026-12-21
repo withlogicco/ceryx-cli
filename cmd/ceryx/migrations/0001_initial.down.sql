@@ -1,0 +1,4 @@
+DROP INDEX IF EXISTS idx_kind_key;
+DROP INDEX IF EXISTS idx_key;
+DROP INDEX IF EXISTS idx_kind;
+DROP TABLE IF EXISTS resource;
